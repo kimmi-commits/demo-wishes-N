@@ -28,6 +28,11 @@ canvas{display:block;touch-action:none}#intro{position:fixed;inset:0;width:100%;
 #paper a.pdf-button:hover{background:#19305c}
 #paper a.pdf-button:focus-visible{outline:3px solid #d9a441;outline-offset:3px}
 #paper .pdf-launch .lclose{margin-top:20px}
+#paper .pdf-pages{display:block}
+#paper .pdf-page{display:block;width:100%;height:auto;margin:0 auto 10px;box-shadow:0 4px 20px #25407822;border-radius:3px;background:#fff}
+#paper .pdf-page:last-of-type{margin-bottom:0}
+#paper .pdf-status{padding:26px 10px;text-align:center;font:italic 15px/1.6 Georgia,serif;color:#7a6855}
+#paper .pdf-status a{color:#254078}
 #msg{position:fixed;left:0;right:0;top:15vh;text-align:center;font:700 clamp(38px,10vw,92px)/1.15 'Dancing Script',cursive;color:#ffe3a3;text-shadow:0 0 6px #000,0 0 18px #000,0 0 30px #ffb347;opacity:0;transition:opacity 1.5s;pointer-events:none}
 #msg b{display:block;font-size:1.35em;color:#ffb3d0}
 #msg span{display:block;font-size:.42em;color:#ffe9c4;margin-top:6px;letter-spacing:.03em}
@@ -63,9 +68,10 @@ import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
 import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
 import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
 import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+// PDF.js is loaded lazily (see renderLetterPdf) so the 3D scene never waits on it.
 const LETTER_1_PDF='./1.pdf';   // handwritten PDF in the red present
 const LETTER_2_PDF='./4.pdf';   // handwritten PDF in the blue present
-const AUDIO_SRC='';      // Sia - Snowman audio file
+const AUDIO_SRC='./Sia_-_Snowman_CeeNaija.com_.mp3';      // Sia - Snowman (provided file, plays instead of the synth tune)
 const MOBILE = matchMedia('(pointer:coarse)').matches || Math.min(innerWidth, innerHeight) < 600;
 const FLOWERS = MOBILE ? 2000 : 3500;                 // flowers inside the heart
 const MEADOW = MOBILE ? 1000 : 2500;                  // flowers around the heart
@@ -577,22 +583,49 @@ for(const[L,mat]of[[lid,red],[lid2,navy]]){
   const tail=new THREE.Mesh(new THREE.BoxGeometry(.24,.02,.06),gold);tail.position.set(d*.17,.13,.4);tail.rotation.set(0,-d*.5,-d*.12);L.add(tail)}}
 const paper=document.getElementById('paper'),letter=document.getElementById('letter');
 let ending=0,activeLetter=1,box2Timer=null,box2Spawned=0,opened2=0;
+let letterToken=0;   // cancels a stale render when the letter is closed / another present tapped
+let pdfjsPromise=null;
+function loadPdfJs(){
+ if(!pdfjsPromise)pdfjsPromise=import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82/build/pdf.min.mjs').then(m=>{
+  m.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.6.82/build/pdf.worker.min.mjs';return m});
+ return pdfjsPromise;
+}
+async function renderLetterPdf(pdf,host,token){
+ host.innerHTML='<div class="pdf-status">Unfolding your letter…</div>';
+ const pdfjsLib=await loadPdfJs();
+ if(token!==letterToken)return;             // closed while the library loaded
+ const doc=await pdfjsLib.getDocument(pdf).promise;
+ if(token!==letterToken)return;             // closed (or switched) while loading
+ const pages=document.createElement('div');pages.className='pdf-pages';
+ const maxW=Math.min(host.clientWidth||460,640);
+ for(let n=1;n<=doc.numPages;n++){
+  if(token!==letterToken)return;
+  const page=await doc.getPage(n);
+  const base=page.getViewport({scale:1});
+  const vp=page.getViewport({scale:Math.min(2,maxW/base.width)});
+  const canvas=document.createElement('canvas');canvas.className='pdf-page';
+  canvas.setAttribute('role','img');canvas.setAttribute('aria-label',`Handwritten letter, page ${n} of ${doc.numPages}`);
+  canvas.width=Math.floor(vp.width);canvas.height=Math.floor(vp.height);
+  await page.render({canvasContext:canvas.getContext('2d'),viewport:vp}).promise;
+  if(token!==letterToken)return;
+  pages.append(canvas);
+ }
+ if(token!==letterToken)return;
+ host.replaceChildren(pages,
+  Object.assign(document.createElement('div'),{className:'lclose',textContent:'Tap outside the letter to close'}));
+}
 function openLetter(which){
  activeLetter=which;
  const pdf=which===2?LETTER_2_PDF:LETTER_1_PDF;
- // Both presents open only the handwritten scan; the typed versions are not used.
+ // Both presents show the handwritten scan inside this same page — never a new tab/window.
  paper.classList.add('pdf');
- if(MOBILE){
-  paper.innerHTML=`<div class="pdf-launch"><svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 7h22l11 11v37a3 3 0 0 1-3 3H16a3 3 0 0 1-3-3V10a3 3 0 0 1 3-3z"/><path d="M38 7v11h11"/><path d="M22 31c2-4 8-3 10 1 2-4 8-5 10-1 2 5-5 11-10 15-5-4-12-10-10-15z" fill="currentColor" stroke="none"/><path d="M22 52h16" opacity=".55"/></svg><h2>Handwritten letter</h2><p>Open the original handwritten scan.</p><a class="pdf-button" href="${pdf}" target="_blank" rel="noopener">Open handwritten PDF</a><div class="lclose">Tap outside the card to close</div></div>`;
-  paper.scrollTop=0;letter.style.display='grid';
-  // Phones use their native PDF viewer; the button above remains if a popup is blocked.
-  window.open(pdf,'_blank','noopener');
-  return;
- }
- paper.innerHTML=`<iframe src="${pdf}#toolbar=0&navpanes=0&view=FitH" title="Handwritten Christmas letter" style="width:100%;height:74vh;border:0;border-radius:4px;background:#fff"></iframe><div class="lclose"><a href="${pdf}" target="_blank" rel="noopener">Open handwritten PDF in a new tab</a> · Tap outside the card to close</div>`;
- paper.scrollTop=0;letter.style.display='grid';
+ paper.innerHTML='';paper.scrollTop=0;letter.style.display='grid';   // shown instantly, even while the PDF loads
+ renderLetterPdf(pdf,paper,++letterToken).catch(()=>{
+  if(letter.style.display!=='grid')return;   // already closed
+  paper.innerHTML='<div class="pdf-status">The letter could not load just now.<br><a href="'+pdf+'">Open the handwritten letter</a> · or tap outside to close</div>';
+ });
 }
-letter.onclick=e=>{if(e.target.closest?.('a'))return;hint('');
+letter.onclick=e=>{if(e.target.closest?.('a'))return;letterToken++;hint('');   // cancel any in-flight PDF render
  if(activeLetter===1&&!box2Timer&&!box2.visible)box2Timer=setTimeout(()=>{box2.visible=true;box2Spawned=performance.now();playChime();hint('Another present has arrived. Tap it.')},1800);letter.style.display='none';picked=null;tag.visible=false;focus={p:home(),t:aim()};
  if(activeLetter===2){ending=performance.now();const m=document.getElementById('msg');m.innerHTML='See you next<b>Christmas</b>';m.style.opacity=1}
 };
